@@ -59,6 +59,10 @@ class RuuviTagScanner(
             return scanSettings.build()
         }
 
+    private val supportsExtendedAdvertising: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            bluetoothAdapter?.isLeExtendedAdvertisingSupported == true
+
     private val isScanning = AtomicBoolean(false)
     private val sequenceMap = HashMap<String, Int>()
 
@@ -173,7 +177,9 @@ class RuuviTagScanner(
                 }
 
                 val skipLegacy = if (isLegacy) {
-                    (state.lastExtendedMs != 0L) || (now - state.firstSeenMs) < LEGACY_GRACE_MS
+                    supportsExtendedAdvertising ||
+                        (state.lastExtendedMs != 0L) ||
+                        (now - state.firstSeenMs) < LEGACY_GRACE_MS
                 } else {
                     state.lastExtendedMs = now
                     true

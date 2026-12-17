@@ -19,7 +19,6 @@ import org.kodein.di.android.closestDI
 import org.kodein.di.instance
 import timber.log.Timber
 import java.util.*
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.schedule
 import kotlin.math.abs
 
@@ -50,7 +49,6 @@ class BluetoothForegroundService : Service(), DIAware {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Timber.d("Starting foreground service for bluetooth scan")
-        if (pendingStarts.decrementAndGet() < 0) pendingStarts.set(0)
         createNotificationChannel()
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -78,12 +76,22 @@ class BluetoothForegroundService : Service(), DIAware {
             startForeground(ID, builder.build())
         }
 
-        if (stopRequested) {
+        // Only after startForeground(): from here on a stop() may call stopService() safely.
+        val stopNow = synchronized(lock) {
+            pendingStarts = (pendingStarts - 1).coerceAtLeast(0)
+            stopRequested
+        }
+        if (stopNow) {
             // stopSelfResult only stops when no newer start is waiting; that start comes
             // back here and stops the service then.
             Timber.d("Stop was requested before the service started")
             handler.removeCallbacks(scanner)
-            if (stopSelfResult(startId)) stopRequested = false
+            if (stopSelfResult(startId)) {
+                synchronized(lock) {
+                    // A start made meanwhile keeps its own stop request.
+                    if (pendingStarts == 0) stopRequested = false
+                }
+            }
             return START_NOT_STICKY
         }
 
@@ -125,19 +133,21 @@ class BluetoothForegroundService : Service(), DIAware {
         const val CHANNEL_NAME = "RuuviStation foreground scanner"
         const val WIDGET_UPDATE_INTERVAL = 5 * 60 * 1000
 
-        // Starts that have not reached onStartCommand yet. Stopping the service in that window
-        // makes Android crash the app, because startForeground() was never called
-        // (ForegroundServiceDidNotStartInTimeException).
-        private val pendingStarts = AtomicInteger(0)
-
-        @Volatile
+        // Starts that have not reached startForeground() yet. Stopping the service in that window
+        // makes Android crash the app (ForegroundServiceDidNotStartInTimeException). Both fields
+        // are only read and changed under the lock, so start, stop and onStartCommand can run on
+        // different threads.
+        private val lock = Any()
+        private var pendingStarts = 0
         private var stopRequested = false
 
         fun start(context: Context) {
             val serviceIntent = Intent(context, BluetoothForegroundService::class.java)
             Timber.d("starting FS from companion")
-            stopRequested = false
-            pendingStarts.incrementAndGet()
+            synchronized(lock) {
+                stopRequested = false
+                pendingStarts++
+            }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(serviceIntent)
@@ -145,18 +155,20 @@ class BluetoothForegroundService : Service(), DIAware {
                     context.startService(serviceIntent)
                 }
             } catch (e: RuntimeException) {
-                pendingStarts.decrementAndGet()
+                synchronized(lock) { pendingStarts = (pendingStarts - 1).coerceAtLeast(0) }
                 throw e
             }
         }
 
         fun stop(context: Context) {
-            if (pendingStarts.get() > 0) {
+            val startPending = synchronized(lock) {
+                stopRequested = pendingStarts > 0
+                stopRequested
+            }
+            if (startPending) {
                 Timber.d("FS start is pending, stopping it once it has started")
-                stopRequested = true
                 return
             }
-            stopRequested = false
             context.stopService(Intent(context, BluetoothForegroundService::class.java))
         }
     }

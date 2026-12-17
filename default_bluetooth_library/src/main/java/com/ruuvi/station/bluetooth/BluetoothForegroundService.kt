@@ -161,15 +161,16 @@ class BluetoothForegroundService : Service(), DIAware {
         }
 
         fun stop(context: Context) {
-            val startPending = synchronized(lock) {
+            // stopService() is called under the lock, so a start on another thread cannot
+            // slip in between the check and the stop. It does not call back into the app.
+            synchronized(lock) {
                 stopRequested = pendingStarts > 0
-                stopRequested
+                if (stopRequested) {
+                    Timber.d("FS start is pending, stopping it once it has started")
+                    return
+                }
+                context.stopService(Intent(context, BluetoothForegroundService::class.java))
             }
-            if (startPending) {
-                Timber.d("FS start is pending, stopping it once it has started")
-                return
-            }
-            context.stopService(Intent(context, BluetoothForegroundService::class.java))
         }
     }
 }

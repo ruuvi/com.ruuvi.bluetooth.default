@@ -19,6 +19,7 @@ import org.kodein.di.android.closestDI
 import org.kodein.di.instance
 import timber.log.Timber
 import java.util.*
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.schedule
 import kotlin.math.abs
 
@@ -49,6 +50,7 @@ class BluetoothForegroundService : Service(), DIAware {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Timber.d("Starting foreground service for bluetooth scan")
+        if (pendingStarts.decrementAndGet() < 0) pendingStarts.set(0)
         createNotificationChannel()
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -76,6 +78,16 @@ class BluetoothForegroundService : Service(), DIAware {
             startForeground(ID, builder.build())
         }
 
+        if (stopRequested) {
+            // stopSelfResult only stops when no newer start is waiting; that start comes
+            // back here and stops the service then.
+            Timber.d("Stop was requested before the service started")
+            handler.removeCallbacks(scanner)
+            if (stopSelfResult(startId)) stopRequested = false
+            return START_NOT_STICKY
+        }
+
+        handler.removeCallbacks(scanner)
         handler.postDelayed(scanner, interval)
         return START_NOT_STICKY
     }
@@ -113,14 +125,39 @@ class BluetoothForegroundService : Service(), DIAware {
         const val CHANNEL_NAME = "RuuviStation foreground scanner"
         const val WIDGET_UPDATE_INTERVAL = 5 * 60 * 1000
 
+        // Starts that have not reached onStartCommand yet. Stopping the service in that window
+        // makes Android crash the app, because startForeground() was never called
+        // (ForegroundServiceDidNotStartInTimeException).
+        private val pendingStarts = AtomicInteger(0)
+
+        @Volatile
+        private var stopRequested = false
+
         fun start(context: Context) {
             val serviceIntent = Intent(context, BluetoothForegroundService::class.java)
             Timber.d("starting FS from companion")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(serviceIntent)
-            } else {
-                context.startService(serviceIntent)
+            stopRequested = false
+            pendingStarts.incrementAndGet()
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(serviceIntent)
+                } else {
+                    context.startService(serviceIntent)
+                }
+            } catch (e: RuntimeException) {
+                pendingStarts.decrementAndGet()
+                throw e
             }
+        }
+
+        fun stop(context: Context) {
+            if (pendingStarts.get() > 0) {
+                Timber.d("FS start is pending, stopping it once it has started")
+                stopRequested = true
+                return
+            }
+            stopRequested = false
+            context.stopService(Intent(context, BluetoothForegroundService::class.java))
         }
     }
 }

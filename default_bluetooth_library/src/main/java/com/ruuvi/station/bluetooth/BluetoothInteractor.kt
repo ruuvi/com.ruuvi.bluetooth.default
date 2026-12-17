@@ -82,8 +82,7 @@ class BluetoothInteractor(
 
     fun stopForegroundService() {
         Timber.d("stopForegroundService")
-        val serviceIntent = Intent(application, BluetoothForegroundService::class.java)
-        application.stopService(serviceIntent)
+        BluetoothForegroundService.stop(application)
     }
 
     init {
